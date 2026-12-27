@@ -37,123 +37,204 @@ enum OfferStatus {
   REJECTED
 }
 
+enum DelayCategory {
+  RESTAURANT_PREPARATION_DELAY
+  RIDER_UNAVAILABLE
+  HIGH_DEMAND
+  TRAFFIC_DELAY
+  RIDER_INACTIVE
+  UNKNOWN
+}
+
 model User {
   id           String   @id @default(uuid())
-  name         String
   email        String   @unique
   passwordHash String
+  name         String
   role         Role
   createdAt    DateTime @default(now())
-  restaurant   Restaurant?
-  rider        Rider?
-  customerOrders Order[] @relation("CustomerOrders")
+  updatedAt    DateTime @updatedAt
+
+  restaurant      Restaurant?
+  rider           Rider?
+  orders          Order[]          @relation("CustomerOrders")
+  idempotencyKeys IdempotencyKey[]
+
+  @@index([role])
 }
 
 model Restaurant {
-  id        String   @id @default(uuid())
-  userId    String   @unique
-  name      String
-  latitude  Float
-  longitude Float
-  createdAt DateTime @default(now())
-  user      User     @relation(fields: [userId], references: [id])
-  orders    Order[]
+  id             String   @id @default(uuid())
+  userId         String   @unique
+  name           String
+  address        String   @default("Main Street")
+  latitude       Float
+  longitude      Float
+  isOpen         Boolean  @default(true)
+  avgPrepMinutes Int      @default(15)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orders Order[]
+
+  @@index([isOpen])
 }
 
 model Rider {
-  id              String   @id @default(uuid())
-  userId          String   @unique
-  capacity        Int      @default(2)
-  activeOrders    Int      @default(0)
-  isOnline        Boolean  @default(false)
-  lastSeenAt      DateTime?
-  currentLatitude Float?
+  id               String    @id @default(uuid())
+  userId           String    @unique
+  capacity         Int       @default(2)
+  activeOrders     Int       @default(0)
+  isOnline         Boolean   @default(false)
+  lastSeenAt       DateTime?
+  currentLatitude  Float?
   currentLongitude Float?
-  createdAt       DateTime @default(now())
-  user            User     @relation(fields: [userId], references: [id])
-  assignedOrders  Order[]  @relation("AssignedRider")
-  offers          DispatchOffer[]
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orders    Order[]         @relation("RiderOrders")
+  offers    DispatchOffer[]
+  locations RiderLocation[]
+
+  @@index([isOnline, lastSeenAt])
+  @@index([isOnline, activeOrders, capacity])
 }
 
 model Order {
-  id             String        @id @default(uuid())
-  customerId     String
-  restaurantId   String
-  riderId        String?
-  status         OrderStatus   @default(PLACED)
-  paymentStatus  PaymentStatus @default(PENDING)
-  total          Decimal       @db.Decimal(10, 2)
-  deliveryLat    Float
-  deliveryLng    Float
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
-  customer       User          @relation("CustomerOrders", fields: [customerId], references: [id])
-  restaurant     Restaurant    @relation(fields: [restaurantId], references: [id])
-  rider          Rider?        @relation("AssignedRider", fields: [riderId], references: [id])
-  items          OrderItem[]
-  payment        Payment?
-  offers         DispatchOffer[]
-  @@index([status, paymentStatus])
+  id                 String        @id @default(uuid())
+  customerId         String
+  restaurantId       String
+  riderId            String?
+  status             OrderStatus   @default(PLACED)
+  paymentStatus      PaymentStatus @default(PENDING)
+  total              Float
+  deliveryAddress    String        @default("Customer Address")
+  deliveryLatitude   Float
+  deliveryLongitude  Float
+  placedAt           DateTime      @default(now())
+  acceptedAt         DateTime?
+  readyAt            DateTime?
+  pickedUpAt         DateTime?
+  deliveredAt        DateTime?
+  cancelledAt        DateTime?
+  cancellationReason String?
+  version            Int           @default(1)
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  customer             User                  @relation("CustomerOrders", fields: [customerId], references: [id])
+  restaurant           Restaurant            @relation(fields: [restaurantId], references: [id])
+  rider                Rider?                @relation("RiderOrders", fields: [riderId], references: [id])
+  items                OrderItem[]
+  payment              Payment?
+  offers               DispatchOffer[]
+  delayClassifications DelayClassification[]
+
   @@index([customerId, createdAt])
+  @@index([restaurantId, status])
   @@index([riderId, status])
+  @@index([status, paymentStatus])
 }
 
 model OrderItem {
-  id        String  @id @default(uuid())
+  id        String @id @default(uuid())
   orderId   String
   name      String
   quantity  Int
-  unitPrice Decimal @db.Decimal(10, 2)
-  order     Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  unitPrice Float
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
 }
 
 model Payment {
-  id               String        @id @default(uuid())
-  orderId          String        @unique
-  amount           Decimal       @db.Decimal(10, 2)
-  status           PaymentStatus @default(PENDING)
+  id                String        @id @default(uuid())
+  orderId           String        @unique
+  amount            Float
+  status            PaymentStatus @default(PENDING)
   providerReference String?
-  createdAt        DateTime      @default(now())
-  updatedAt        DateTime      @updatedAt
-  order            Order         @relation(fields: [orderId], references: [id])
+  paidAt            DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
 }
 
 model DispatchOffer {
-  id        String      @id @default(uuid())
-  orderId   String
-  riderId   String
-  status    OfferStatus @default(PENDING)
-  expiresAt DateTime
-  createdAt DateTime    @default(now())
-  acceptedAt DateTime?
-  order     Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  rider     Rider       @relation(fields: [riderId], references: [id])
-  @@index([riderId, status])
+  id          String      @id @default(uuid())
+  orderId     String
+  riderId     String
+  status      OfferStatus @default(PENDING)
+  distanceKm  Float?
+  expiresAt   DateTime
+  createdAt   DateTime    @default(now())
+  acceptedAt  DateTime?
+  respondedAt DateTime?
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  rider Rider @relation(fields: [riderId], references: [id], onDelete: Cascade)
+
   @@index([orderId, status])
-  @@unique([orderId, riderId])
+  @@index([riderId, status])
+  @@index([status, expiresAt])
+}
+
+model RiderLocation {
+  id         String   @id @default(uuid())
+  riderId    String
+  latitude   Float
+  longitude  Float
+  recordedAt DateTime @default(now())
+
+  rider Rider @relation(fields: [riderId], references: [id], onDelete: Cascade)
+
+  @@index([riderId, recordedAt])
+  @@index([recordedAt])
 }
 
 model WebhookEvent {
-  id          String   @id
+  id          String   @id @default(uuid())
+  eventId     String   @unique
   eventType   String
+  payloadHash String?
   processedAt DateTime @default(now())
+
+  @@index([eventType])
 }
 
 model IdempotencyKey {
-  id          String   @id @default(uuid())
-  key         String
-  userId      String
-  requestHash String
-  response    Json
-  createdAt   DateTime @default(now())
-  @@unique([key, userId])
+  id           String    @id @default(uuid())
+  userId       String
+  key          String
+  method       String
+  path         String
+  requestHash  String
+  statusCode   Int?
+  responseBody Json?
+  lockedAt     DateTime  @default(now())
+  completedAt  DateTime?
+  createdAt    DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key, method, path])
+  @@index([createdAt])
 }
 
 model DelayClassification {
-  id        String   @id @default(uuid())
-  orderId   String
-  reason    String
-  details   String?
-  createdAt DateTime @default(now())
-  @@index([orderId])
+  id         String        @id @default(uuid())
+  orderId    String
+  category   DelayCategory
+  confidence Float         @default(1.0)
+  reason     String
+  metadata   Json?
+  createdAt  DateTime      @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, createdAt])
+  @@index([category])
 }
